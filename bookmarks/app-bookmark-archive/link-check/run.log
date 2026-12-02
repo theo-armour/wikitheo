@@ -1,0 +1,18 @@
+2026-12-01 22:08:40  run started
+2026-12-01 22:08:41  addresses: 39538 in all, 862 private-looking and skipped, 38676 to check
+2026-12-01 22:08:42  step 1: 38676 addresses to visit
+2026-12-01 22:10:15  step 2 done: 
+2026-12-01 22:10:15  wrote ../../bookmark-data-files/link-status.json: 0 addresses
+2026-12-01 22:10:15  run finished
+2026-12-01 22:16:25  wrote ../../bookmark-data-files/link-status.json: 9026 addresses
+2026-12-01 22:44:27  step 1: second try for 3640 addresses that did not connect
+2026-12-01 23:17:32  step 1 done:  19936 alive 7668 blocked 1212 error 567 moved-home 2470 moved-site 4444 page-gone 2377 site-gone 
+2026-12-01 23:17:33  step 2: 9858 gone or moved, 9858 still to look up
+2026-12-01 23:46:10  wrote ../../bookmark-data-files/link-status.json: 39536 addresses
+2026-12-02 02:27:53  step 2 done:  7844 archived 2013 not-archived 
+2026-12-02 02:27:54  wrote ../../bookmark-data-files/link-status.json: 39536 addresses
+2026-12-02 02:27:54  run finished
+2026-12-02 10:01:08  recent: 19936 live addresses, looking up 240
+2026-12-02 10:05:22  recent done: 240 looked up so far
+2026-12-02 10:05:29  recent: 19936 live addresses, looking up 19696
+2026-12-02 10:37:51  recent: 19936 live addresses, looking up 17906
