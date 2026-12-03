@@ -41,6 +41,8 @@ In the viewer, each row shows its link state, the Links tab filters by it, and "
 
 `bash recent.sh` asks the Wayback Machine for the newest snapshot of every live address and writes `recent.tsv`: it shows which live pages have no recent archived copy. It also takes hours and can be stopped and run again.
 
+`bash save.sh` asks the Wayback Machine to save every live address that has no snapshot, one at a time, and writes `saved.tsv`. It takes most of a day and can be stopped and run again.
+
 The check is a snapshot in time. Run it again every year or so, since more links will have gone.
 
 ## Known limits
@@ -55,6 +57,7 @@ The check is a snapshot in time. Run it again every year or so, since more links
 
 ### 2026-12-02
 
+- `link-check/save.sh` added: asks the Wayback Machine to save the live pages it has no copy of
 - `link-check/recent.sh` added: finds the newest Wayback snapshot of each live address
 
 ### 2026-12-01
