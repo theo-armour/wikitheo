@@ -1,0 +1,745 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="revised" content="2026-12-01 22:33">
+  <title>Theo's Bookmark Archive</title>
+  <!-- The favicon is the 🔖 emoji, drawn as an inline SVG so no image file is needed. -->
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🔖</text></svg>">
+  <style>
+    :root {
+      --bg: #f4f4f9;
+      --panel: #ffffff;
+      --text: #333333;
+      --muted: #777777;
+      --line: #dddddd;
+      --accent: #1a5fb4;
+      --chip: #e6eefa;
+      --gap: 0.75rem;
+      --side-width: 400px;
+      --highlight: #e5a50a;
+      --highlight-bg: #fdf6dc;
+      --cover-width: 120px;
+      --cover-height: 80px;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: ui-monospace, Consolas, "Cascadia Mono", Menlo, monospace;
+      font-size: 14px;
+      line-height: 1.5;
+      background: var(--bg);
+      color: var(--text);
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--gap);
+      padding: var(--gap) 1rem;
+      background: var(--panel);
+      border-bottom: 1px solid var(--line);
+    }
+
+    h1 { margin: 0; font-size: 1.1rem; }
+
+    #search { flex: 1; min-width: 200px; padding: 0.4rem 0.6rem; font: inherit; }
+
+    button, select { font: inherit; cursor: pointer; }
+
+    #layout { display: grid; grid-template-columns: var(--side-width) 1fr; gap: var(--gap); padding: var(--gap) 1rem; }
+
+    aside, main { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: var(--gap); }
+
+    aside { max-height: calc(100vh - 6rem); overflow: auto; position: sticky; top: var(--gap); align-self: start; }
+
+    #tabs { display: flex; gap: 0.25rem; margin-bottom: var(--gap); }
+
+    #tabs button { flex: 1 1 auto; padding: 0.3rem 0.2rem; font-size: 0.9em; white-space: nowrap; border: 1px solid var(--line); background: var(--bg); border-radius: 4px; }
+
+    #tabs button.active { background: var(--accent); color: white; border-color: var(--accent); }
+
+    /* Folder tree */
+    details { margin-left: 0.9rem; }
+    #side-list > details, #side-list > .leaf { margin-left: 0; }
+    summary, .leaf, .facet { cursor: pointer; padding: 1px 4px; border-radius: 3px; }
+    .leaf { margin-left: 0.9rem; padding-left: 1.2rem; }
+    summary:hover, .leaf:hover, .facet:hover { background: var(--chip); }
+    .facet { display: flex; justify-content: space-between; gap: 0.5rem; }
+    .count { color: var(--muted); font-size: 0.85em; }
+
+    /* Results */
+    #status { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding-bottom: var(--gap); border-bottom: 1px solid var(--line); }
+    #status select { margin-left: auto; }
+    .chip { background: var(--chip); border: 0; border-radius: 10px; padding: 1px 8px; }
+
+    #results { list-style: none; margin: 0; padding: 0; }
+    #results li { display: flex; gap: var(--gap); padding: 0.5rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+    .row-text { flex: 1; min-width: 0; }
+    .cover { flex: none; width: var(--cover-width); height: var(--cover-height); object-fit: cover; border-radius: 4px; }
+    .excerpt { margin: 2px 0; }
+    .highlight { margin: 4px 0; padding: 2px 8px; border-left: 3px solid var(--highlight); background: var(--highlight-bg); }
+    #results a.title { color: var(--accent); font-weight: bold; text-decoration: none; }
+    #results a.title:hover { text-decoration: underline; }
+    .meta { color: var(--muted); font-size: 0.9em; }
+    .meta button { border: 0; background: none; color: inherit; padding: 0; text-decoration: underline dotted; }
+    .meta button:hover, .meta a:hover { color: var(--accent); }
+    .meta a { color: inherit; }
+
+    #more { margin-top: var(--gap); padding: 0.4rem 1rem; }
+
+    footer { padding: 0 1rem 1rem; color: var(--muted); font-size: 0.85em; }
+
+    @media (max-width: 800px) {
+      #layout { grid-template-columns: 1fr; }
+      aside { position: static; max-height: 40vh; }
+    }
+  </style>
+</head>
+
+<body>
+
+  <header>
+    <h1>🔖 Theo's Bookmark Archive</h1>
+    <input type="search" id="search" placeholder="Search titles, addresses and folders…" autocomplete="off">
+    <button id="random">🎲 Random 10</button>
+  </header>
+
+  <div id="layout">
+    <aside>
+      <div id="tabs">
+        <button data-tab="folders">📁 Folders</button>
+        <button data-tab="tags">🏷️ Tags</button>
+        <button data-tab="years">📅 Years</button>
+        <button data-tab="sites">🌐 Sites</button>
+        <button data-tab="links">🔗 Links</button>
+      </div>
+      <div id="side-list"></div>
+    </aside>
+
+    <main>
+      <div id="status">Loading the bookmark file…</div>
+      <ul id="results"></ul>
+      <button id="more" hidden>Show more</button>
+    </main>
+  </div>
+
+  <footer id="about"></footer>
+
+  <script>
+    // ---------- Settings and state ----------
+
+    // Each source is a browser-style bookmark export, and gets its own top-level folder.
+    // "details" is an optional CSV with an excerpt and note for each address.
+    const SOURCES = [
+      { name: 'Edge favorites', file: '../bookmark-data-files/favorites_12_1_26.html' },
+      { name: 'Raindrop', file: '../bookmark-data-files/raindrop-io.html', details: '../bookmark-data-files/raindrop-io.csv' }
+    ];
+    const TAGS_FILE = '../bookmark-data-files/pinboard_export.2026.12.02_04.39.json';
+    const HIDDEN_TAGS = ['Bookmarks_bar'];   // on nearly every bookmark, so no use as a filter
+    // Written by link-check/run.sh: what became of each address on the live web.
+    const STATUS_FILE = '../bookmark-data-files/link-status.json';
+    // The states a link can be in, in the order the Links tab lists them.
+    const LINK_LABELS = {
+      alive: '✅ alive',
+      archived: '💾 gone, but archived',
+      lost: '❌ gone, no archived copy',
+      gone: '❌ gone, archive not yet looked up',
+      moved: '⚠️ moved or replaced',
+      unknown: '❔ could not be checked',
+      private: '🔒 private, not checked',
+      unchecked: '➖ not checked yet'
+    };
+    const PINBOARD_FOLDER = 'Pinboard only';   // top-level folder for bookmarks found only in Pinboard
+    const PAGE_SIZE = 200;        // rows added per "Show more"
+    const TOP_SITES = 300;        // sites listed in the Sites tab
+    const IMPORTED = '2017 or earlier';   // year label for the bulk-import bookmarks
+    // Bookmarks stamped on these two days were bulk-imported, so their real save date is unknown.
+    const IMPORT_DAYS = ['2017-12-30', '2017-12-31'];
+
+    const state = {
+      items: [],       // every bookmark, in file order
+      // every folder; folders[0] is the root
+      folders: [{ id: 0, name: 'All bookmarks', parent: -1, children: [], path: '', start: 0, end: 0 }],
+      missing: [],     // sources that could not be read
+      duplicates: 0,   // copies folded into other rows in the current view
+      skipped: 0,      // links that are not web pages (bookmarklets, local files)
+      tab: 'folders',
+      // tags is a list: a bookmark must carry every tag in it
+      // link is one of the LINK_LABELS keys
+      filter: { q: '', folder: 0, tags: [], year: '', site: '', link: '' },
+      tagsLoaded: false,
+      checked: '',     // date of the link check, or '' when there is no status file
+      sort: 'file',
+      sample: null,    // the ten random bookmarks, when Random was pressed
+      matches: [],
+      shown: PAGE_SIZE
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    // ---------- Small helpers ----------
+
+    const escapeHtml = (text) => String(text)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+    // Turns "&amp;" style entities from the bookmark file back into plain text.
+    const decoder = document.createElement('textarea');
+    const decodeEntities = (text) => {
+      if (!text.includes('&')) return text;
+      decoder.innerHTML = text;
+      return decoder.value;
+    };
+
+    const pad = (n) => String(n).padStart(2, '0');
+    const dayOf = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+
+    // ---------- Reading the bookmark file ----------
+
+    // An export has one folder or bookmark per line, so it is read line by line.
+    // Its folders and bookmarks are added to the shared lists, under a folder named after the source.
+    const parseBookmarks = (text, sourceName) => {
+      const { folders, items } = state;
+      const source = {
+        id: folders.length, name: sourceName, parent: 0, children: [],
+        path: sourceName, start: items.length, end: items.length
+      };
+      folders.push(source);
+      folders[0].children.push(source.id);
+      const open = [source.id];   // the folders we are currently inside
+      let waiting = null;         // a folder whose <DL> has not opened yet
+
+      text.split('\n').forEach((raw) => {
+        const line = raw.trim();
+
+        if (line.startsWith('<DT><H3')) {
+          const parent = folders[open[open.length - 1]];
+          const name = decodeEntities(line.replace(/^<DT><H3[^>]*>/, '').replace(/<\/H3>$/, ''));
+          const folder = {
+            id: folders.length, name, parent: parent.id, children: [],
+            path: parent.path ? parent.path + ' › ' + name : name,
+            start: items.length, end: items.length
+          };
+          folders.push(folder);
+          parent.children.push(folder.id);
+          waiting = folder.id;
+        } else if (line.startsWith('<DL>')) {
+          open.push(waiting === null ? open[open.length - 1] : waiting);
+          waiting = null;
+        } else if (line.startsWith('</DL>')) {
+          folders[open.pop()].end = items.length;
+        } else if (line.startsWith('<DT><A ')) {
+          const item = parseLink(line, folders[open[open.length - 1]]);
+          if (item) items.push(item); else state.skipped += 1;
+        }
+      });
+
+      source.end = items.length;
+      folders[0].end = items.length;
+    };
+
+    const parseLink = (line, folder) => {
+      const found = line.match(/^<DT><A HREF="([^"]*)"(?: ADD_DATE="(\d+)")?/);
+      if (!found) return null;
+      const attributes = line.match(/^<DT><A [^>]*>/)[0];
+      const title = decodeEntities(line.slice(attributes.length).replace(/<\/A>$/, ''));
+      // Raindrop exports carry their own tags, as TAGS="a,b".
+      const ownTags = ((attributes.match(/ TAGS="([^"]*)"/) || [])[1] || '').split(',').map((tag) => tag.trim()).filter(Boolean);
+      const item = makeItem(decodeEntities(found[1]), title, Number(found[2] || 0), ownTags, folder);
+      // Raindrop exports also name a cover image.
+      if (item) item.cover = decodeEntities((attributes.match(/ DATA-COVER="(https?:[^"]*)"/) || [])[1] || '');
+      return item;
+    };
+
+    // Builds one bookmark record, or returns null when the address is not a web page.
+    const makeItem = (url, title, seconds, tags, folder) => {
+      if (!/^https?:\/\//i.test(url)) return null;   // only web pages are shown
+
+      let site = '';
+      try { site = new URL(url).hostname.replace(/^www\./, ''); } catch (error) { return null; }
+
+      const date = new Date(seconds * 1000);
+      const day = dayOf(date);
+      const imported = IMPORT_DAYS.includes(day);
+
+      return {
+        title: title || url,
+        url, site, day, imported, seconds,
+        // Two bookmarks are duplicates when their keys match: http/https and a final slash are ignored.
+        key: url.replace(/^https?:\/\//i, '').replace(/\/$/, ''),
+        copies: [],      // every bookmark with the same key, filled in by mergeCopies
+        tags,            // Pinboard tags are added later
+        cover: '',       // image address, from Raindrop
+        excerpt: '',     // short description, from a source's details file
+        note: '',        // my own note, from a source's details file
+        highlights: [],  // passages I highlighted, from a source's details file
+        link: 'unchecked',   // one of the LINK_LABELS keys, from the status file
+        snapshot: '',    // Wayback timestamp, 'none' when there is no copy, '' when not looked up
+        year: imported || date.getFullYear() < 2018 ? IMPORTED : String(date.getFullYear()),
+        folder: folder.id,
+        text: (title + ' ' + url + ' ' + folder.path).toLowerCase()
+      };
+    };
+
+    // Reads CSV text into rows of fields. A quoted field may hold commas, line breaks, and "" for a quote.
+    const parseCsv = (text) => {
+      const rows = [];
+      let row = [];
+      let field = '';
+      let quoted = false;
+      for (let i = 0; i < text.length; i++) {
+        const char = text[i];
+        if (quoted) {
+          if (char === '"' && text[i + 1] === '"') { field += '"'; i++; }
+          else if (char === '"') quoted = false;
+          else field += char;
+        } else if (char === '"') quoted = true;
+        else if (char === ',') { row.push(field); field = ''; }
+        else if (char === '\n') { row.push(field); rows.push(row); row = []; field = ''; }
+        else if (char !== '\r') field += char;
+      }
+      if (field || row.length) { row.push(field); rows.push(row); }
+      return rows;
+    };
+
+    // Raindrop writes a bookmark's highlights into one field, each starting "Highlight:".
+    const splitHighlights = (text) => text.split(/(?:^|\n)Highlight:/)
+      .map((part) => part.replace(/\s+/g, ' ').trim()).filter(Boolean);
+
+    // A source's details file adds what its bookmark export leaves out: the excerpt, note and highlights.
+    const loadDetails = async (source) => {
+      try {
+        const response = await fetch(source.details);
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const rows = parseCsv(await response.text());
+        const [url, excerpt, note, highlights] = ['url', 'excerpt', 'note', 'highlights'].map((name) => rows[0].indexOf(name));
+        const details = new Map(rows.slice(1).map((row) => [row[url], {
+          excerpt: row[excerpt] || '',
+          note: row[note] || '',
+          highlights: splitHighlights(row[highlights] || '')
+        }]));
+        state.items.forEach((item) => {
+          const found = details.get(item.url);
+          if (!found) return;
+          Object.assign(item, found);
+          item.text += ' ' + (found.excerpt + ' ' + found.note + ' ' + found.highlights.join(' ')).toLowerCase();
+        });
+      } catch (error) {
+        state.missing.push(source.name + ' details');
+      }
+    };
+
+    // Bookmarks that exist only in Pinboard get a folder of their own: Pinboard has tags but no folders.
+    const addPinboardOnly = (pins, tagsByUrl) => {
+      const { folders, items } = state;
+      const known = new Set(items.map((item) => item.key));
+      const folder = {
+        id: folders.length, name: PINBOARD_FOLDER, parent: 0, children: [],
+        path: PINBOARD_FOLDER, start: items.length, end: items.length
+      };
+      folders.push(folder);
+      folders[0].children.push(folder.id);
+
+      pins.forEach((pin) => {
+        const seconds = Math.floor(new Date(pin.time).getTime() / 1000) || 0;
+        const item = makeItem(pin.href, pin.description, seconds, tagsByUrl.get(pin.href) || [], folder);
+        if (item && !known.has(item.key)) { known.add(item.key); items.push(item); }
+      });
+
+      folder.end = items.length;
+      folders[0].end = items.length;
+    };
+
+    // Pinboard holds a 2017 copy of these bookmarks with tags, so tags are matched by address.
+    const loadTags = async () => {
+      try {
+        const response = await fetch(TAGS_FILE);
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const pins = await response.json();
+        const tagsByUrl = new Map();
+        pins.forEach((pin) => {
+          const tags = pin.tags.split(' ').filter((tag) => tag && !HIDDEN_TAGS.includes(tag));
+          tagsByUrl.set(pin.href, [...new Set([...(tagsByUrl.get(pin.href) || []), ...tags])]);
+        });
+        state.items.forEach((item) => {
+          item.tags = [...new Set([...item.tags, ...(tagsByUrl.get(item.url) || [])])];
+        });
+        addPinboardOnly(pins, tagsByUrl);
+        state.tagsLoaded = true;
+      } catch (error) {
+        state.tagsLoaded = false;   // the viewer still works without the Pinboard tags
+      }
+    };
+
+    // Turns the link check's detailed status into one of the LINK_LABELS keys.
+    const linkState = (status, snapshot) => {
+      if (status === 'alive') return 'alive';
+      if (status === 'page-gone' || status === 'site-gone') return snapshot === 'none' ? 'lost' : snapshot ? 'archived' : 'gone';
+      if (status.startsWith('moved')) return 'moved';
+      if (status === 'blocked' || status === 'error') return 'unknown';
+      if (status === 'skipped') return 'private';
+      return 'unchecked';
+    };
+
+    // The status file is optional: without it every bookmark stays "not checked yet".
+    const loadStatus = async () => {
+      try {
+        const response = await fetch(STATUS_FILE);
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const { checked, links } = await response.json();
+        state.items.forEach((item) => {
+          const [status, snapshot] = links[item.url] || ['', ''];
+          item.snapshot = snapshot;
+          item.link = linkState(status, snapshot);
+        });
+        state.checked = checked;
+      } catch (error) {
+        state.checked = '';
+      }
+    };
+
+    // Duplicates stay in the list, each in its own folder, but share the earliest date and all the tags.
+    const mergeCopies = () => {
+      const groups = new Map();
+      state.items.forEach((item) => {
+        if (!groups.has(item.key)) groups.set(item.key, []);
+        groups.get(item.key).push(item);
+      });
+      groups.forEach((copies) => {
+        const earliest = copies.reduce((a, b) => (b.seconds && (!a.seconds || b.seconds < a.seconds) ? b : a));
+        const { day, seconds, year, imported } = earliest;
+        const tags = [...new Set(copies.flatMap((copy) => copy.tags))];
+        // The cover, excerpt, note and highlights come from whichever copy has them.
+        const pick = (field) => (copies.find((copy) => copy[field]) || {})[field] || '';
+        const highlights = (copies.find((copy) => copy.highlights.length) || copies[0]).highlights;
+        const shared = { cover: pick('cover'), excerpt: pick('excerpt'), note: pick('note'), highlights };
+        copies.forEach((copy) => Object.assign(copy, { day, seconds, year, imported, tags, copies }, shared));
+      });
+      // Search covers tags too.
+      state.items.forEach((item) => { item.text += ' ' + item.tags.join(' ').toLowerCase(); });
+    };
+
+    // One bookmark per address: the first copy stands for the rest.
+    const uniqueItems = () => state.items.filter((item) => item.copies[0] === item);
+
+    // ---------- Filtering ----------
+
+    const findMatches = () => {
+      const { q, folder, tags, year, site, link } = state.filter;
+      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+      const range = state.folders[folder] || state.folders[0];
+
+      // A folder owns one unbroken run of items, so "inside this folder" is a range check.
+      const matches = state.items.slice(range.start, range.end).filter((item) =>
+        tags.every((tag) => item.tags.includes(tag)) &&
+        (!year || item.year === year) &&
+        (!site || item.site === site) &&
+        (!link || item.link === link) &&
+        words.every((word) => item.text.includes(word)));
+
+      if (state.sort === 'newest') matches.sort((a, b) => b.seconds - a.seconds);
+      if (state.sort === 'oldest') matches.sort((a, b) => a.seconds - b.seconds);
+      if (state.sort === 'title') matches.sort((a, b) => a.title.localeCompare(b.title));
+
+      // Duplicates are shown once: the first match stands for its copies.
+      const seen = new Set();
+      const merged = matches.filter((item) => !seen.has(item.key) && seen.add(item.key));
+      state.duplicates = matches.length - merged.length;
+      return merged;
+    };
+
+    const setFilter = (changes) => {
+      Object.assign(state.filter, changes);
+      state.sample = null;
+      state.shown = PAGE_SIZE;
+      writeHash();
+      render();
+    };
+
+    // ---------- The address bar remembers the view ----------
+
+    const writeHash = () => {
+      const { q, folder, tags, year, site, link } = state.filter;
+      const params = new URLSearchParams();
+      if (q) params.set('q', q);
+      if (folder) params.set('folder', folder);
+      tags.forEach((tag) => params.append('tag', tag));   // one "tag=" for each selected tag
+      if (year) params.set('year', year);
+      if (site) params.set('site', site);
+      if (link) params.set('link', link);
+      const hash = params.toString();
+      history.replaceState(null, '', hash ? '#' + hash : location.pathname + location.search);
+    };
+
+    const readHash = () => {
+      const params = new URLSearchParams(location.hash.slice(1));
+      state.filter.q = params.get('q') || '';
+      state.filter.folder = Number(params.get('folder')) || 0;
+      state.filter.tags = [...new Set(params.getAll('tag').filter(Boolean))];
+      state.filter.year = params.get('year') || '';
+      state.filter.site = params.get('site') || '';
+      state.filter.link = LINK_LABELS[params.get('link')] ? params.get('link') : '';
+      state.sample = null;
+      state.shown = PAGE_SIZE;
+      $('search').value = state.filter.q;
+    };
+
+    // ---------- Drawing the results ----------
+
+    const folderTrail = (folderId) => {
+      const trail = [];
+      for (let folder = state.folders[folderId]; folder && folder.id !== 0; folder = state.folders[folder.parent]) {
+        trail.unshift(`<button data-folder="${folder.id}">${escapeHtml(folder.name)}</button>`);
+      }
+      return trail.join(' › ');
+    };
+
+    // The archived-copy link: a real snapshot when the link check found one, otherwise a guess by save date.
+    const archiveHtml = (item) => {
+      if (item.snapshot === 'none') return 'no archived copy';
+      const found = /^\d{14}$/.test(item.snapshot);
+      const stamp = found ? item.snapshot : item.day.replace(/-/g, '');
+      const label = found ? `archived copy of ${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}` : 'archived copy';
+      return `<a href="${escapeHtml(`https://web.archive.org/web/${stamp}/${item.url}`)}" target="_blank" rel="noopener">${label}</a>`;
+    };
+
+    // Alive links get just a tick, unchecked ones nothing, and the rest their full label.
+    const linkHtml = (item) => {
+      if (item.link === 'unchecked') return '';
+      const label = item.link === 'alive' ? '✅' : LINK_LABELS[item.link];
+      return `<button data-link="${item.link}" title="${escapeHtml(LINK_LABELS[item.link])}">${label}</button> · `;
+    };
+
+    const rowHtml = (item) => {
+      const when = item.imported ? 'saved before 2018' : item.day;
+      const tags = item.tags.map((tag) => `<button data-tag="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`).join(' ');
+      // One line for every folder this bookmark, or a duplicate of it, is filed in.
+      const trails = [...new Set(item.copies.map((copy) => folderTrail(copy.folder)))];
+      // Cover images live on other sites: one that no longer loads removes itself.
+      const cover = item.cover
+        ? `<img class="cover" src="${escapeHtml(item.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">`
+        : '';
+      return `<li><div class="row-text">
+        <a class="title" href="${escapeHtml(item.url)}" target="_blank" rel="noopener">${escapeHtml(item.title)}</a>
+        ${item.excerpt ? `<div class="excerpt">${escapeHtml(item.excerpt)}</div>` : ''}
+        ${item.note ? `<div class="excerpt">📝 ${escapeHtml(item.note)}</div>` : ''}
+        ${item.highlights.map((text) => `<div class="highlight">${escapeHtml(text)}</div>`).join('')}
+        <div class="meta">
+          ${linkHtml(item)}<button data-site="${escapeHtml(item.site)}">${escapeHtml(item.site)}</button>
+          · ${when}
+          · ${archiveHtml(item)}
+        </div>
+        ${trails.map((trail) => `<div class="meta">📁 ${trail}</div>`).join('')}
+        ${tags ? `<div class="meta">🏷️ ${tags}</div>` : ''}
+      </div>${cover}</li>`;
+    };
+
+    // "value" says which tag a tag chip removes; the other filters hold one value each.
+    const chipHtml = (key, label, value = '') =>
+      `<button class="chip" data-clear="${key}" data-value="${escapeHtml(value)}" title="Remove this filter">${escapeHtml(label)} ✕</button>`;
+
+    const renderStatus = (total) => {
+      const { q, folder, tags, year, site, link } = state.filter;
+      const chips = [
+        q ? chipHtml('q', '“' + q + '”') : '',
+        folder ? chipHtml('folder', '📁 ' + state.folders[folder].path) : '',
+        ...tags.map((tag) => chipHtml('tag', '🏷️ ' + tag, tag)),
+        year ? chipHtml('year', '📅 ' + year) : '',
+        site ? chipHtml('site', '🌐 ' + site) : '',
+        link ? chipHtml('link', LINK_LABELS[link]) : ''
+      ].join('');
+      const count = state.sample
+        ? `🎲 ${state.sample.length} random of ${total.toLocaleString()}`
+        : `${total.toLocaleString()} bookmarks`;
+      const merged = state.duplicates ? `<span class="count">(${state.duplicates.toLocaleString()} duplicates merged)</span>` : '';
+      $('status').innerHTML = `<strong>${count}</strong> ${merged} ${chips}
+        <select id="sort" title="Sort order">
+          <option value="file">Folder order</option>
+          <option value="newest">Newest first</option>
+          <option value="oldest">Oldest first</option>
+          <option value="title">Title A–Z</option>
+        </select>`;
+      $('sort').value = state.sort;
+    };
+
+    const render = () => {
+      state.matches = findMatches();
+      const list = state.sample || state.matches;
+      renderStatus(state.matches.length);
+      $('results').innerHTML = list.slice(0, state.shown).map(rowHtml).join('');
+      $('more').hidden = list.length <= state.shown;
+      $('more').textContent = `Show more (${(list.length - state.shown).toLocaleString()} left)`;
+      if (state.tab === 'tags') renderSide();   // the Tags tab lists the tags of the current results
+    };
+
+    // ---------- Drawing the side panel ----------
+
+    const folderHtml = (folderId) => {
+      const folder = state.folders[folderId];
+      const label = `📁 ${escapeHtml(folder.name)} <span class="count">${(folder.end - folder.start).toLocaleString()}</span>`;
+      if (!folder.children.length) return `<div class="leaf" data-folder="${folder.id}">${label}</div>`;
+      // Sub-folders are drawn only when the folder is opened: there are thousands of them.
+      return `<details data-id="${folder.id}"><summary data-folder="${folder.id}">${label}</summary><div></div></details>`;
+    };
+
+    const countBy = (key) => {
+      const counts = new Map();
+      uniqueItems().forEach((item) => counts.set(item[key], (counts.get(item[key]) || 0) + 1));
+      return [...counts.entries()];
+    };
+
+    // Counts the tags of the current results, so every tag offered still leads somewhere.
+    // Tags already selected are left out: they show as chips above the list.
+    const countTags = () => {
+      const counts = new Map();
+      state.matches.forEach((item) => item.tags.forEach((tag) => counts.set(tag, (counts.get(tag) || 0) + 1)));
+      return [...counts.entries()].filter(([tag]) => !state.filter.tags.includes(tag));
+    };
+
+    const facetHtml = (key, [value, count], label = value) =>
+      `<div class="facet" data-${key}="${escapeHtml(value)}"><span>${escapeHtml(label)}</span><span class="count">${count.toLocaleString()}</span></div>`;
+
+    const renderSide = () => {
+      document.querySelectorAll('#tabs button').forEach((button) =>
+        button.classList.toggle('active', button.dataset.tab === state.tab));
+
+      if (state.tab === 'folders') {
+        $('side-list').innerHTML = state.folders[0].children.map(folderHtml).join('');
+      } else if (state.tab === 'tags') {
+        const tags = countTags().sort((a, b) => b[1] - a[1]);
+        const warning = state.tagsLoaded ? '' : `<p>Could not read the tags file ${escapeHtml(TAGS_FILE)}.</p>`;
+        const none = tags.length ? '' : '<p>No more tags in these results.</p>';
+        $('side-list').innerHTML = warning + none + tags.map((entry) => facetHtml('tag', entry)).join('');
+      } else if (state.tab === 'years') {
+        const years = countBy('year').sort((a, b) => a[0].localeCompare(b[0]));
+        $('side-list').innerHTML = years.map((entry) => facetHtml('year', entry)).join('');
+      } else if (state.tab === 'links') {
+        const counts = new Map(countBy('link'));
+        const note = state.checked
+          ? `<p>Each address was visited once on ${escapeHtml(state.checked)}.</p>`
+          : `<p>No link check found: ${escapeHtml(STATUS_FILE)} is missing.</p>`;
+        $('side-list').innerHTML = note + Object.keys(LINK_LABELS).filter((key) => counts.has(key))
+          .map((key) => facetHtml('link', [key, counts.get(key)], LINK_LABELS[key])).join('');
+      } else {
+        const sites = countBy('site').sort((a, b) => b[1] - a[1]).slice(0, TOP_SITES);
+        $('side-list').innerHTML = sites.map((entry) => facetHtml('site', entry)).join('');
+      }
+    };
+
+    // ---------- Event handlers ----------
+
+    const onSearch = () => setFilter({ q: $('search').value.trim() });
+
+    const onRandom = () => {
+      const pool = [...state.matches];
+      const picked = [];
+      while (picked.length < 10 && pool.length) {
+        picked.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
+      }
+      state.sample = picked;
+      render();
+    };
+
+    const onTabClick = (event) => {
+      const button = event.target.closest('[data-tab]');
+      if (!button) return;
+      state.tab = button.dataset.tab;
+      renderSide();
+    };
+
+    // One click handler for every folder, tag, year, site, link state and filter chip on the page.
+    const onFilterClick = (event) => {
+      const target = event.target.closest('[data-folder], [data-tag], [data-year], [data-site], [data-link], [data-clear]');
+      if (!target) return;
+      const data = target.dataset;
+      const { tags } = state.filter;
+      if (data.clear === 'tag') setFilter({ tags: tags.filter((tag) => tag !== data.value) });
+      else if (data.clear) setFilter({ [data.clear]: data.clear === 'folder' ? 0 : '' });
+      else if (data.folder) setFilter({ folder: Number(data.folder) });
+      else if (data.tag) setFilter({ tags: [...new Set([...tags, data.tag])] });   // a clicked tag is added to the others
+      else if (data.year) setFilter({ year: data.year });
+      else if (data.site) setFilter({ site: data.site });
+      else if (data.link) setFilter({ link: data.link });
+      if (data.clear === 'q') $('search').value = '';
+    };
+
+    // Fills in a folder's sub-folders the first time it is opened.
+    const onFolderToggle = (event) => {
+      const details = event.target;
+      const box = details.lastElementChild;
+      if (!details.open || !details.dataset.id || box.innerHTML) return;
+      box.innerHTML = state.folders[Number(details.dataset.id)].children.map(folderHtml).join('');
+    };
+
+    const onSortChange = (event) => {
+      if (event.target.id !== 'sort') return;
+      state.sort = event.target.value;
+      state.sample = null;
+      render();
+    };
+
+    const onMore = () => { state.shown += PAGE_SIZE; render(); };
+
+    const onHashChange = () => { readHash(); render(); };
+
+    // ---------- Start ----------
+
+    const start = async () => {
+      // Sources are read one after another, so the folder numbers stay the same on every visit.
+      for (const source of SOURCES) {
+        try {
+          const response = await fetch(source.file);
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          parseBookmarks(await response.text(), source.name);
+        } catch (error) {
+          state.missing.push(source.name);
+        }
+      }
+      for (const source of SOURCES) {
+        if (source.details) await loadDetails(source);
+      }
+      if (!state.items.length) {
+        $('status').textContent = 'Could not read any bookmark file: ' + SOURCES.map((source) => source.file).join(', ');
+        return;
+      }
+      await loadTags();
+      await loadStatus();
+      mergeCopies();
+      const unique = uniqueItems();
+      const tagged = unique.filter((item) => item.tags.length).length;
+      const sourceLinks = SOURCES.map((source) => `<a href="${source.file}">${source.name}</a>`).join(', ');
+      const missing = state.missing.length ? `⚠️ Could not read: ${state.missing.join(', ')} · ` : '';
+      $('about').innerHTML = `${missing}Sources: ${sourceLinks} ·
+        Bookmarks found nowhere else come from the <a href="${TAGS_FILE}">Pinboard export</a> ·
+        Tags: Raindrop's own, plus Pinboard's; ${tagged.toLocaleString()} bookmarks have tags ·
+        ${unique.length.toLocaleString()} bookmarks in ${state.folders.filter((folder) => folder.parent > 0).length.toLocaleString()} folders ·
+        ${(state.items.length - unique.length).toLocaleString()} duplicates merged (same address, ignoring http/https and a final slash) ·
+        ${state.skipped} non-web links hidden (bookmarklets, local files) ·
+        ${state.checked ? `Links checked on ${escapeHtml(state.checked)}` : 'Links not checked'} ·
+        Bookmarks marked “saved before 2018” were bulk-imported on 2017-12-30/31, so their real save date is unknown.`;
+      readHash();
+      renderSide();
+      render();
+    };
+
+    $('search').addEventListener('input', onSearch);
+    $('random').addEventListener('click', onRandom);
+    $('tabs').addEventListener('click', onTabClick);
+    $('more').addEventListener('click', onMore);
+    $('side-list').addEventListener('click', onFilterClick);
+    $('side-list').addEventListener('toggle', onFolderToggle, true);   // toggle does not bubble
+    $('status').addEventListener('click', onFilterClick);
+    $('status').addEventListener('change', onSortChange);
+    $('results').addEventListener('click', onFilterClick);
+    window.addEventListener('hashchange', onHashChange);
+
+    start();
+  </script>
+</body>
+
+</html>

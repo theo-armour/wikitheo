@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="revised" content="2026-12-02 22:42">
+  <title>Folder and Tag Census</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧮</text></svg>">
+  <style>
+    :root {
+      --bg: #f4f4f9;
+      --panel: #ffffff;
+      --text: #333333;
+      --muted: #777777;
+      --line: #dddddd;
+      --accent: #1a5fb4;
+      --chip: #e6eefa;
+      --bar: #c5d8f5;
+      --gap: 0.75rem;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: ui-monospace, Consolas, "Cascadia Mono", Menlo, monospace;
+      font-size: 14px;
+      line-height: 1.5;
+      background: var(--bg);
+      color: var(--text);
+    }
+
+    header, main { max-width: 1200px; margin: 0 auto; padding: var(--gap); }
+    h1 { margin: 0 0 0.25rem; font-size: 1.3rem; }
+    p { margin: 0.25rem 0; }
+    .muted { color: var(--muted); }
+
+    #tabs, #controls { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: var(--gap) 0; align-items: center; }
+    button, select, input { font: inherit; padding: 0.3rem 0.6rem; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--text); }
+    button { cursor: pointer; }
+    button.active { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+    #search { flex: 1 1 14rem; }
+
+    table { width: 100%; border-collapse: collapse; background: var(--panel); }
+    th, td { padding: 0.25rem 0.5rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th { position: sticky; top: 0; background: var(--chip); }
+    td.number, th.number { text-align: right; white-space: nowrap; }
+    td.path { color: var(--muted); font-size: 0.9em; word-break: break-word; }
+    .guess { background: var(--chip); border-radius: 3px; padding: 0 0.3rem; white-space: nowrap; }
+    /* A share bar: its width is set inline, as a percentage of the source. */
+    .bar { display: inline-block; height: 0.7em; background: var(--bar); vertical-align: middle; margin-right: 0.4rem; }
+    #more { margin: var(--gap) 0; }
+  </style>
+</head>
+
+<body>
+  <header>
+    <h1>🧮 Folder and Tag Census</h1>
+    <p class="muted">Every folder name and tag in the bookmark exports, with counts: the evidence for a new cataloguing system. Read-only.</p>
+    <div id="summary">Loading…</div>
+    <div id="tabs">
+      <button data-view="levels">🪜 Top levels</button>
+      <button data-view="names">📁 Folder names</button>
+      <button data-view="tags">🏷️ Tags</button>
+      <button data-view="catalogue">🧭 New catalogue</button>
+      <button data-view="gaps">🕳️ No topic yet</button>
+    </div>
+    <div id="controls">
+      <input type="search" id="search" placeholder="Filter by name…" autocomplete="off">
+      <select id="source"></select>
+      <select id="guess"></select>
+      <label id="depth-label">Levels shown <select id="depth"></select></label>
+    </div>
+  </header>
+
+  <main>
+    <div id="status" class="muted"></div>
+    <table id="table"></table>
+    <button id="more" hidden>Show more</button>
+  </main>
+
+  <script>
+    // ---------- Settings ----------
+    const SOURCES = [
+      { name: 'Edge favorites', file: '../bookmark-data-files/favorites_12_1_26.html' },
+      { name: 'Raindrop', file: '../bookmark-data-files/raindrop-io.html' }
+    ];
+    const TAGS_FILE = '../bookmark-data-files/pinboard_export.2026.12.02_04.39.json';
+    // The draft cataloguing lists and rules. Optional: without it the last two tabs are empty.
+    const CATALOG_FILE = '../bookmark-data-files/catalog.json';
+    const PAGE_SIZE = 300;
+    const PINBOARD_ONLY = 'Pinboard only';
+    const GAP_TAGS = 'Tag on those bookmarks';
+    const MAX_TOPICS = 3;   // a bookmark carries at most this many topics
+    const GAP_LEVELS = 3;  // "No topic yet" groups bookmarks by the first few levels of their folder path
+
+    // Word lists for guessing what a folder name or tag describes. They are rough: the guess is a starting point.
+    const KIND_WORDS = ['app', 'apps', 'tool', 'tools', 'library', 'libraries', 'book', 'books', 'media', 'news',
+      'video', 'videos', 'article', 'articles', 'blog', 'blogs', 'demo', 'demos', 'example', 'examples',
+      'tutorial', 'tutorials', 'howto', 'course', 'courses', 'paper', 'papers', 'reference', 'refer',
+      'organization', 'organizations', 'company', 'companies', 'podcast', 'podcasts', 'magazine', 'magazines',
+      'forum', 'forums', 'service', 'services', 'product', 'products', 'vendor', 'vendors', 'job', 'jobs',
+      'journal', 'journals', 'wiki', 'wikipedia', 'docs', 'documentation', 'resources', 'software', 'games',
+      'movies', 'film', 'films', 'music', 'images', 'photos', 'maps', 'data', 'datasets', 'research', 'groups',
+      'events', 'conferences', 'editors', 'viewers', 'plugins', 'frameworks', 'about', 'startups', 'lists'];
+    const STATUS_WORDS = ['chk', 'live', 'now', 'use', 'top', 'more', 'unsorted', 'misc', 'archive', 'todo', 'new',
+      'old', 'favorites', 'temp', 'tmp', 'other', 'etc', 'later', 'done', 'read', 'toread', 'inbox', 'stuff',
+      'general', 'various', 'bookmarks_bar', 'favorites bar', 'locate', 'host', 'network', 'expxxx', '?'];
+    const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september',
+      'october', 'november', 'december'];
+    const GUESSES = ['kind', 'person', 'time', 'status', 'topic or unclear'];
+
+    const state = {
+      folders: [],     // every folder: { name, depth, source, direct, total, path }
+      names: [],       // folder names, added up across every folder that uses them
+      tags: [],        // tags, added up
+      totals: {},      // source name -> number of bookmarks
+      view: 'levels',
+      shown: PAGE_SIZE,
+      catalog: { kinds: [], topics: [], siteRules: [], folderRules: [], tagRules: [] },
+      rules: new Map(),   // folder rule key -> rule
+      tagRules: new Map(),   // tag in small letters -> rule
+      pinTags: new Map(),    // address key -> that bookmark's Pinboard tags
+      seen: new Set(),       // address keys found in the Edge and Raindrop exports
+      coverage: {},       // source name -> { records, both, topics: {}, kinds: {} }
+      gaps: new Map()     // folder path -> { path, source, count } for bookmarks without a topic
+    };
+
+    // ---------- Small helpers ----------
+    const $ = (id) => document.getElementById(id);
+
+    const escapeHtml = (text) => String(text)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+    // Turns "&amp;" style entities from the bookmark file back into plain text.
+    const decoder = document.createElement('textarea');
+    const decodeEntities = (text) => {
+      if (!text.includes('&')) return text;
+      decoder.innerHTML = text;
+      return decoder.value;
+    };
+
+    const percent = (part, whole) => (whole ? (100 * part / whole).toFixed(1) : '0.0') + '%';
+
+    // What does this folder name or tag look like it describes?
+    const guessOf = (name, path = '') => {
+      const lower = name.toLowerCase().trim();
+      const plain = lower.replace(/^[\d\s._-]+/, '');   // without a leading number, as in "04-health"
+      const words = plain.split(/[^a-z]+/).filter(Boolean);
+      if (/^(19|20)\d\d/.test(lower) || words.some((word) => MONTHS.includes(word)) || plain === 'calendar') return 'time';
+      if (STATUS_WORDS.includes(lower) || STATUS_WORDS.includes(plain)) return 'status';
+      if (words.some((word) => KIND_WORDS.includes(word))) return 'kind';
+      if (/(^| › )people( › |$)/i.test(path) && plain !== 'people') return 'person';
+      return 'topic or unclear';
+    };
+
+    // ---------- The new catalogue: applying the rules ----------
+    // A rule's folder is written as the last few names of a path: "libraries > javascript".
+    const ruleKey = (names) => names.map((name) => name.trim().toLowerCase()).join(' > ');
+
+    const readCatalog = (catalog) => {
+      state.catalog = { ...state.catalog, ...catalog };
+      state.catalog.folderRules.forEach((rule) => state.rules.set(ruleKey(rule.folder.split(' > ')), rule));
+      state.catalog.tagRules.forEach((rule) => state.tagRules.set(rule.tag.toLowerCase(), rule));
+    };
+
+    // The rule for one folder, given the names of every folder down to it. The longest fitting rule wins.
+    const ruleFor = (names) => {
+      for (let skip = 0; skip < names.length; skip += 1) {
+        const rule = state.rules.get(ruleKey(names.slice(skip)));
+        if (rule) return rule;
+      }
+      return null;
+    };
+
+    // A bookmark takes its topic and its kind from the nearest folder above it that has one.
+    const catalogueOf = (open) => {
+      const rules = open.map((folder) => folder.rule).filter(Boolean).reverse();
+      const withTopic = rules.find((rule) => rule.topic) || {};
+      const withKind = rules.find((rule) => rule.kind) || {};
+      return {
+        topic: withTopic.topic || '', subtopic: withTopic.subtopic || '', kind: withKind.kind || '', fallback: Boolean(withTopic.fallback),
+        all: rules.filter((rule) => rule.topic)   // every topic on the way up, nearest first
+      };
+    };
+
+    // Some sites say what kind of thing a bookmark is: github.com is code.
+    const siteKind = (url) => {
+      const found = url.match(/^https?:\/\/(?:www\.)?([^/:?#]+)/i);
+      if (!found) return '';
+      const site = found[1].toLowerCase();
+      const rule = state.catalog.siteRules.find((entry) => site === entry.site || site.endsWith('.' + entry.site));
+      return rule ? rule.kind : '';
+    };
+
+    const addOne = (counts, key) => { counts[key] = (counts[key] || 0) + 1; };
+
+    // Counts one bookmark in the coverage figures.
+    // What a bookmark's tags say. Tags run from general to specific, so the last tag with a rule wins.
+    const tagCatalogue = (tags) => {
+      const rules = tags.map((tag) => state.tagRules.get(tag.toLowerCase())).filter(Boolean).reverse();
+      const withTopic = rules.find((rule) => rule.topic) || {};
+      const withKind = rules.find((rule) => rule.kind) || {};
+      return {
+        topic: withTopic.topic || '', subtopic: withTopic.subtopic || '', kind: withKind.kind || '', fallback: Boolean(withTopic.fallback),
+        all: rules.filter((rule) => rule.topic)
+      };
+    };
+
+    // Every topic a bookmark could carry: its main one first, then the rest from its folders and tags.
+    // Kept to MAX_TOPICS different topics. Returns count keys: "topic" and "topic\nsubtopic".
+    const topicKeys = (main, fromFolder, fromTags) => {
+      const topics = [];
+      const keys = new Set();
+      // A fallback rule sits on a catch-all folder or tag, so its topic does not count as a second topic.
+      const others = [...fromFolder.all, ...fromTags.all].filter((rule) => !rule.fallback);
+      [main, ...others].forEach((entry) => {
+        if (!entry.topic) return;
+        if (!topics.includes(entry.topic)) {
+          if (topics.length === MAX_TOPICS) return;
+          topics.push(entry.topic);
+        }
+        keys.add(entry.topic);
+        if (entry.subtopic) keys.add(entry.topic + '\n' + entry.subtopic);
+      });
+      return { keys: [...keys], topics: topics.length };
+    };
+
+    // Folders come first. Tags fill in a missing topic, or a missing subtopic of the same topic.
+    const combine = (fromFolder, fromTags) => {
+      // A catch-all folder gives way to a more specific tag.
+      const tagsWin = !fromFolder.topic || (fromFolder.fallback && fromTags.topic && !fromTags.fallback);
+      if (tagsWin) return { ...fromTags, kind: fromFolder.kind || fromTags.kind };
+      const subtopic = fromFolder.subtopic || (fromTags.topic === fromFolder.topic ? fromTags.subtopic : '');
+      return { topic: fromFolder.topic, subtopic, kind: fromFolder.kind || fromTags.kind };
+    };
+
+    // Two addresses are the same bookmark when they match apart from http/https and a final slash.
+    const addressKey = (url) => url.replace(/^https?:\/\//i, '').replace(/\/$/, '');
+
+    const tally = (url, ownTags, sourceName, folder) => {
+      const coverage = state.coverage[sourceName];
+      const tags = [...ownTags, ...(state.pinTags.get(addressKey(url)) || [])];
+      const fromFolder = folder ? folder.catalogue : { topic: '', subtopic: '', kind: '', all: [] };
+      const fromTags = tagCatalogue(tags);
+      const catalogue = combine(fromFolder, fromTags);
+      const kind = siteKind(url) || catalogue.kind;
+      const every = topicKeys(catalogue, fromFolder, fromTags);
+      every.keys.forEach((key) => addOne(coverage.any, key));
+      if (every.topics > 1) coverage.several += 1;
+      state.seen.add(addressKey(url));
+      coverage.records += 1;
+      addOne(coverage.kinds, kind);
+      addOne(coverage.topics, catalogue.topic);
+      if (catalogue.subtopic) addOne(coverage.topics, catalogue.topic + '\n' + catalogue.subtopic);
+      if (kind && catalogue.topic) coverage.both += 1;
+      if (catalogue.topic) return;
+      const path = folder ? folder.path.split(' › ').slice(0, GAP_LEVELS).join(' › ') : '(not in a folder)';
+      const key = sourceName + '\n' + path;
+      if (!state.gaps.has(key)) state.gaps.set(key, { path, source: sourceName, count: 0 });
+      state.gaps.get(key).count += 1;
+      // Also count the tags of these bookmarks: a common one is a tag rule waiting to be written.
+      tags.forEach((tag) => {
+        if (!state.gaps.has('tag\n' + tag)) state.gaps.set('tag\n' + tag, { path: tag, source: GAP_TAGS, count: 0 });
+        state.gaps.get('tag\n' + tag).count += 1;
+      });
+    };
+
+    // ---------- Reading the exports ----------
+    // Walks a Netscape bookmark file line by line, counting the web links in each folder.
+    const readFolders = (text, sourceName) => {
+      const open = [];       // the folders we are currently inside
+      let waiting = null;    // a folder whose <DL> has not opened yet
+      let count = 0;
+      state.coverage[sourceName] = { records: 0, both: 0, several: 0, topics: {}, any: {}, kinds: {} };
+
+      text.split('\n').forEach((raw) => {
+        const line = raw.trim();
+        if (line.startsWith('<DT><H3')) {
+          const name = decodeEntities(line.replace(/^<DT><H3[^>]*>/, '').replace(/<\/H3>$/, ''));
+          const parent = open[open.length - 1];
+          waiting = {
+            name, source: sourceName, depth: open.length + 1, direct: 0, total: 0,
+            path: parent ? parent.path + ' › ' + name : name
+          };
+          state.folders.push(waiting);
+        } else if (line.startsWith('<DL>')) {
+          if (waiting) {
+            open.push(waiting);
+            waiting.rule = ruleFor(open.map((folder) => folder.name));
+            waiting.catalogue = catalogueOf(open);
+          }
+          waiting = null;
+        } else if (line.startsWith('</DL>')) {
+          open.pop();
+        } else if (/^<DT><A HREF="https?:/i.test(line)) {
+          count += 1;
+          if (open.length) open[open.length - 1].direct += 1;
+          open.forEach((folder) => { folder.total += 1; });
+          const url = decodeEntities(line.match(/HREF="([^"]*)"/)[1]);
+          const ownTags = readRaindropTags(line);
+          ownTags.forEach((tag) => addTag(tag, 'Raindrop'));
+          tally(url, ownTags, sourceName, open[open.length - 1]);
+        }
+      });
+      state.totals[sourceName] = count;
+    };
+
+    // Raindrop exports carry their own tags, as TAGS="a,b".
+    const readRaindropTags = (line) => {
+      const found = line.match(/ TAGS="([^"]*)"/);
+      if (!found || !found[1]) return [];
+      return decodeEntities(found[1]).split(',').map((tag) => tag.trim()).filter(Boolean);
+    };
+
+    const tagIndex = new Map();
+    const addTag = (name, sourceName) => {
+      if (!name) return;
+      const key = sourceName + '\n' + name;
+      if (!tagIndex.has(key)) {
+        const tag = { name, source: sourceName, count: 0, guess: guessOf(name) };
+        tagIndex.set(key, tag);
+        state.tags.push(tag);
+      }
+      tagIndex.get(key).count += 1;
+    };
+
+    const pinTagsOf = (pin) => decodeEntities(pin.tags || '').split(' ').filter(Boolean);
+
+    // Read before the exports, so each bookmark can look up its Pinboard tags by address.
+    const readPinboard = (pins) => {
+      pins.forEach((pin) => {
+        pinTagsOf(pin).forEach((tag) => addTag(tag, 'Pinboard'));
+        state.pinTags.set(addressKey(pin.href), pinTagsOf(pin));
+      });
+      state.totals.Pinboard = pins.length;
+    };
+
+    // Pinboard bookmarks that appear in no other export have no folder: only their tags can place them.
+    const tallyPinboardOnly = (pins) => {
+      state.coverage[PINBOARD_ONLY] = { records: 0, both: 0, several: 0, topics: {}, any: {}, kinds: {} };
+      pins.filter((pin) => /^https?:/i.test(pin.href) && !state.seen.has(addressKey(pin.href)))
+        .forEach((pin) => tally(pin.href, [], PINBOARD_ONLY, null));
+    };
+
+    // Adds folders up by name: the same name is often used in many places.
+    const addUpNames = () => {
+      const index = new Map();
+      state.folders.forEach((folder) => {
+        const key = folder.source + '\n' + folder.name.toLowerCase().trim();
+        if (!index.has(key)) {
+          index.set(key, { name: folder.name, source: folder.source, folders: 0, count: 0, depth: folder.depth, path: folder.path });
+        }
+        const entry = index.get(key);
+        entry.folders += 1;
+        entry.count += folder.direct;
+        if (folder.depth < entry.depth) { entry.depth = folder.depth; entry.path = folder.path; }
+      });
+      state.names = [...index.values()];
+      state.names.forEach((entry) => { entry.guess = guessOf(entry.name, entry.path); });
+    };
+
+    // ---------- Drawing ----------
+    const renderSummary = () => {
+      const lines = SOURCES.map((source) => {
+        const folders = state.folders.filter((folder) => folder.source === source.name);
+        const small = folders.filter((folder) => folder.direct <= 5).length;
+        const deepest = Math.max(...folders.map((folder) => folder.depth));
+        const names = state.names.filter((entry) => entry.source === source.name);
+        const reused = names.filter((entry) => entry.folders > 1).length;
+        return `<p><b>${escapeHtml(source.name)}:</b> ${state.totals[source.name].toLocaleString()} bookmarks in
+          ${folders.length.toLocaleString()} folders, up to ${deepest} levels deep.
+          ${small.toLocaleString()} folders (${percent(small, folders.length)}) hold 5 bookmarks or fewer.
+          ${names.length.toLocaleString()} different names, ${reused.toLocaleString()} used more than once.</p>`;
+      });
+      const tagLine = ['Pinboard', 'Raindrop'].map((sourceName) => {
+        const tags = state.tags.filter((tag) => tag.source === sourceName);
+        const once = tags.filter((tag) => tag.count === 1).length;
+        return `${sourceName} ${tags.length.toLocaleString()} (${once.toLocaleString()} used once)`;
+      });
+      const all = Object.values(state.coverage);
+      const sum = (pick) => all.reduce((total, coverage) => total + pick(coverage), 0);
+      const records = sum((coverage) => coverage.records);
+      const catalogueLine = `<p><b>New catalogue:</b> ${state.rules.size} folder rules, ${state.tagRules.size} tag rules
+        and ${state.catalog.siteRules.length} site rules give
+        ${percent(records - sum((coverage) => coverage.topics[''] || 0), records)} of bookmarks a topic,
+        ${percent(records - sum((coverage) => coverage.kinds[''] || 0), records)} a kind,
+        and ${percent(sum((coverage) => coverage.both), records)} both.
+        ${percent(sum((coverage) => coverage.several), records)} carry more than one topic.</p>`;
+      $('summary').innerHTML = lines.join('') + `<p><b>Tags:</b> ${tagLine.join(', ')}.</p>` + catalogueLine;
+    };
+
+    const filters = () => ({
+      q: $('search').value.trim().toLowerCase(),
+      source: $('source').value,
+      guess: $('guess').value,
+      depth: Number($('depth').value)
+    });
+
+    const guessHtml = (guess) => `<span class="guess">${escapeHtml(guess)}</span>`;
+
+    // Top levels: the folder tree down to a chosen depth, with each folder's share of its source.
+    const levelRows = (filter) => state.folders
+      .filter((folder) => folder.depth <= filter.depth)
+      .filter((folder) => !filter.source || folder.source === filter.source)
+      .filter((folder) => !filter.q || folder.path.toLowerCase().includes(filter.q));
+
+    const levelHtml = (folder) => {
+      const whole = state.totals[folder.source];
+      const share = 100 * folder.total / whole;
+      return `<tr>
+        <td>${'&nbsp;&nbsp;&nbsp;'.repeat(folder.depth - 1)}${escapeHtml(folder.name)}</td>
+        <td>${escapeHtml(folder.source)}</td>
+        <td class="number">${folder.total.toLocaleString()}</td>
+        <td><span class="bar" style="width: ${Math.min(share, 100) * 2}px"></span>${percent(folder.total, whole)}</td>
+        <td class="number">${folder.direct.toLocaleString()}</td>
+      </tr>`;
+    };
+
+    const nameRows = (filter) => state.names
+      .filter((entry) => !filter.source || entry.source === filter.source)
+      .filter((entry) => !filter.guess || entry.guess === filter.guess)
+      .filter((entry) => !filter.q || entry.name.toLowerCase().includes(filter.q))
+      .sort((a, b) => b.count - a.count || b.folders - a.folders);
+
+    const nameHtml = (entry) => `<tr>
+      <td>${escapeHtml(entry.name)}</td>
+      <td>${guessHtml(entry.guess)}</td>
+      <td class="number">${entry.count.toLocaleString()}</td>
+      <td class="number">${entry.folders.toLocaleString()}</td>
+      <td>${escapeHtml(entry.source)}</td>
+      <td class="path">${escapeHtml(entry.path)}</td>
+    </tr>`;
+
+    const tagRows = (filter) => state.tags
+      .filter((tag) => !filter.source || tag.source === filter.source)
+      .filter((tag) => !filter.guess || tag.guess === filter.guess)
+      .filter((tag) => !filter.q || tag.name.toLowerCase().includes(filter.q))
+      .sort((a, b) => b.count - a.count);
+
+    const tagHtml = (tag) => `<tr>
+      <td>${escapeHtml(tag.name)}</td>
+      <td>${guessHtml(tag.guess)}</td>
+      <td class="number">${tag.count.toLocaleString()}</td>
+      <td>${escapeHtml(tag.source)}</td>
+    </tr>`;
+
+    // New catalogue: how many bookmarks each topic, subtopic and kind would hold under the draft rules.
+    const catalogueRows = (filter) => {
+      const chosen = Object.keys(state.coverage).filter((name) => !filter.source || name === filter.source);
+      const count = (group, key) => chosen.reduce((total, name) => total + (state.coverage[name][group][key] || 0), 0);
+      const whole = chosen.reduce((total, name) => total + state.coverage[name].records, 0);
+      const rows = [];
+      state.catalog.topics.forEach((topic) => {
+        rows.push({ group: 'Topic', name: topic.name, count: count('topics', topic.id), any: count('any', topic.id), whole, indent: 0 });
+        topic.subtopics.forEach((subtopic) => {
+          rows.push({ group: '', name: subtopic, count: count('topics', topic.id + '\n' + subtopic), any: count('any', topic.id + '\n' + subtopic), whole, indent: 1 });
+        });
+      });
+      rows.push({ group: 'Topic', name: '(no topic yet)', count: count('topics', ''), whole, indent: 0 });
+      state.catalog.kinds.forEach((kind) => {
+        rows.push({ group: 'Kind', name: kind.name, count: count('kinds', kind.id), whole, indent: 0 });
+      });
+      rows.push({ group: 'Kind', name: '(no kind yet)', count: count('kinds', ''), whole, indent: 0 });
+      return rows.filter((row) => !filter.q || row.name.toLowerCase().includes(filter.q));
+    };
+
+    const catalogueHtml = (row) => `<tr>
+      <td>${escapeHtml(row.group)}</td>
+      <td>${'&nbsp;&nbsp;&nbsp;'.repeat(row.indent)}${escapeHtml(row.name)}</td>
+      <td class="number">${row.count.toLocaleString()}</td>
+      <td><span class="bar" style="width: ${Math.min(100 * row.count / (row.whole || 1), 100) * 4}px"></span>${percent(row.count, row.whole)}</td>
+      <td class="number">${row.any === undefined ? '' : row.any.toLocaleString()}</td>
+      <td>${row.any === undefined ? '' : percent(row.any, row.whole)}</td>
+    </tr>`;
+
+    // No topic yet: where the bookmarks that no rule reaches are filed, biggest groups first.
+    const gapRows = (filter) => [...state.gaps.values()]
+      .filter((gap) => !filter.source || gap.source === filter.source)
+      .filter((gap) => !filter.q || gap.path.toLowerCase().includes(filter.q))
+      .sort((a, b) => b.count - a.count);
+
+    const gapHtml = (gap) => `<tr>
+      <td>${escapeHtml(gap.path)}</td>
+      <td>${escapeHtml(gap.source)}</td>
+      <td class="number">${gap.count.toLocaleString()}</td>
+    </tr>`;
+
+    // Each view: its column headings, how to find its rows, how to draw one, and its source choices.
+    const VIEWS = {
+      levels: {
+        head: ['Folder', 'Source', 'Bookmarks inside', 'Share of source', 'Directly in it'],
+        rows: levelRows, html: levelHtml, sources: SOURCES.map((source) => source.name), what: 'folders'
+      },
+      names: {
+        head: ['Folder name', 'Looks like', 'Bookmarks directly in it', 'Folders with this name', 'Source', 'Example'],
+        rows: nameRows, html: nameHtml, sources: SOURCES.map((source) => source.name), what: 'folder names'
+      },
+      tags: {
+        head: ['Tag', 'Looks like', 'Bookmarks', 'Source'],
+        rows: tagRows, html: tagHtml, sources: ['Pinboard', 'Raindrop'], what: 'tags'
+      },
+      catalogue: {
+        head: ['', 'Name', 'Bookmarks: main topic', 'Share', 'Bookmarks: any of its topics', 'Share'],
+        rows: catalogueRows, html: catalogueHtml, sources: [...SOURCES.map((source) => source.name), PINBOARD_ONLY], what: 'rows'
+      },
+      gaps: {
+        head: ['Folder (first ' + GAP_LEVELS + ' levels)', 'Source', 'Bookmarks without a topic'],
+        rows: gapRows, html: gapHtml, sources: [...SOURCES.map((source) => source.name), PINBOARD_ONLY, GAP_TAGS], what: 'folder groups and tags'
+      }
+    };
+
+    const render = () => {
+      const view = VIEWS[state.view];
+      const rows = view.rows(filters());
+      const head = view.head.map((title, i) => `<th${/Bookmarks|Folders|Directly/.test(title) ? ' class="number"' : ''}>${title}</th>`);
+      $('table').innerHTML = `<tr>${head.join('')}</tr>` + rows.slice(0, state.shown).map(view.html).join('');
+      $('status').textContent = `${rows.length.toLocaleString()} ${view.what}` +
+        (rows.length > state.shown ? `, showing the first ${state.shown.toLocaleString()}` : '');
+      $('more').hidden = rows.length <= state.shown;
+      document.querySelectorAll('#tabs button').forEach((button) => {
+        button.classList.toggle('active', button.dataset.view === state.view);
+      });
+      $('guess').hidden = state.view !== 'names' && state.view !== 'tags';
+      $('depth-label').hidden = state.view !== 'levels';
+    };
+
+    const fillSelect = (select, first, values) => {
+      select.innerHTML = `<option value="">${first}</option>` +
+        values.map((value) => `<option>${escapeHtml(value)}</option>`).join('');
+    };
+
+    // ---------- Handlers ----------
+    const onTabClick = (event) => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      state.view = button.dataset.view;
+      state.shown = PAGE_SIZE;
+      fillSelect($('source'), 'All sources', VIEWS[state.view].sources);
+      render();
+    };
+
+    const onFilterChange = () => {
+      state.shown = PAGE_SIZE;
+      render();
+    };
+
+    const onMore = () => {
+      state.shown += PAGE_SIZE;
+      render();
+    };
+
+    const start = async () => {
+      try {
+        const response = await fetch(CATALOG_FILE);
+        readCatalog(await response.json());
+      } catch (error) {
+        console.log('No catalogue file, or it could not be read: ' + error.message);
+      }
+      try {
+        const response = await fetch(TAGS_FILE);
+        const pins = await response.json();
+        readPinboard(pins);
+        for (const source of SOURCES) {
+          const response = await fetch(source.file);
+          readFolders(await response.text(), source.name);
+        }
+        tallyPinboardOnly(pins);
+      } catch (error) {
+        $('summary').textContent = 'Could not read the export files in ../bookmark-data-files/: ' + error.message;
+        return;
+      }
+      addUpNames();
+      fillSelect($('source'), 'All sources', VIEWS[state.view].sources);
+      fillSelect($('guess'), 'Looks like: anything', GUESSES);
+      $('depth').innerHTML = [1, 2, 3, 4].map((depth) => `<option${depth === 2 ? ' selected' : ''}>${depth}</option>`).join('');
+      renderSummary();
+      render();
+    };
+
+    $('tabs').addEventListener('click', onTabClick);
+    $('search').addEventListener('input', onFilterChange);
+    $('source').addEventListener('change', onFilterChange);
+    $('guess').addEventListener('change', onFilterChange);
+    $('depth').addEventListener('change', onFilterChange);
+    $('more').addEventListener('click', onMore);
+    start();
+  </script>
+</body>
+
+</html>

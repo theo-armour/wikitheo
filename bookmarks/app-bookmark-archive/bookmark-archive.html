@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="revised" content="2026-12-01 22:33">
+  <meta name="revised" content="2026-12-02 23:16">
   <title>Theo's Bookmark Archive</title>
   <!-- The favicon is the 🔖 emoji, drawn as an inline SVG so no image file is needed. -->
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🔖</text></svg>">
@@ -58,11 +58,14 @@
 
     aside { max-height: calc(100vh - 6rem); overflow: auto; position: sticky; top: var(--gap); align-self: start; }
 
-    #tabs { display: flex; gap: 0.25rem; margin-bottom: var(--gap); }
+    #tabs, #shapes { display: flex; gap: 0.25rem; margin-bottom: var(--gap); align-items: center; }
 
-    #tabs button { flex: 1 1 auto; padding: 0.3rem 0.2rem; font-size: 0.9em; white-space: nowrap; border: 1px solid var(--line); background: var(--bg); border-radius: 4px; }
+    #tabs button, #shapes button { flex: 1 1 auto; padding: 0.3rem 0.2rem; font-size: 0.9em; white-space: nowrap; border: 1px solid var(--line); background: var(--bg); border-radius: 4px; }
 
-    #tabs button.active { background: var(--accent); color: white; border-color: var(--accent); }
+    #tabs button.active, #shapes button.active { background: var(--accent); color: white; border-color: var(--accent); }
+
+    #shapes span { color: var(--muted); font-size: 0.9em; white-space: nowrap; }
+    #side-list h3 { margin: var(--gap) 0 0.25rem; font-size: 1em; }
 
     /* Folder tree */
     details { margin-left: 0.9rem; }
@@ -119,6 +122,13 @@
         <button data-tab="sites">🌐 Sites</button>
         <button data-tab="links">🔗 Links</button>
       </div>
+      <!-- Three trial shapes of the new catalogue, for comparing. -->
+      <div id="shapes">
+        <span>New:</span>
+        <button data-tab="facets">🧭 Facets</button>
+        <button data-tab="tree">🌳 Tree</button>
+        <button data-tab="labels">🔖 Tags</button>
+      </div>
       <div id="side-list"></div>
     </aside>
 
@@ -155,7 +165,12 @@
       private: '🔒 private, not checked',
       unchecked: '➖ not checked yet'
     };
-    const PINBOARD_FOLDER = 'Pinboard only';   // top-level folder for bookmarks found only in Pinboard
+    // The draft cataloguing lists and rules: kinds, topics, and which old folders, tags and sites lead to them.
+    const CATALOG_FILE = '../bookmark-data-files/catalog.json';
+    // Topics guessed from the title alone, for bookmarks the rules could not place. Optional.
+    const GUESSES_FILE = '../bookmark-data-files/catalog-by-title.json';
+    const MAX_TOPICS = 3;         // a bookmark carries at most this many topics
+    const PINBOARD_FOLDER = 'Pinboard only';  // top-level folder for bookmarks found only in Pinboard
     const PAGE_SIZE = 200;        // rows added per "Show more"
     const TOP_SITES = 300;        // sites listed in the Sites tab
     const IMPORTED = '2017 or earlier';   // year label for the bulk-import bookmarks
@@ -172,7 +187,14 @@
       tab: 'folders',
       // tags is a list: a bookmark must carry every tag in it
       // link is one of the LINK_LABELS keys
-      filter: { q: '', folder: 0, tags: [], year: '', site: '', link: '' },
+      // topic: any of a bookmark's topics. home: its main topic only. Both are "topic" or "topic/Subtopic".
+      // labels is a list, like tags: the new catalogue flattened into plain tags.
+      filter: { q: '', folder: 0, tags: [], year: '', site: '', link: '', topic: '', home: '', kind: '', labels: [] },
+      catalog: { kinds: [], topics: [], siteRules: [], folderRules: [], tagRules: [] },
+      folderRules: new Map(),   // folder rule key -> rule
+      tagRules: new Map(),      // tag in small letters -> rule
+      names: new Map(),         // topic or kind id -> its display name
+      guesses: {},              // address -> [topic, subtopic, kind], guessed from the title
       tagsLoaded: false,
       checked: '',     // date of the link check, or '' when there is no status file
       sort: 'file',
@@ -280,6 +302,13 @@
         highlights: [],  // passages I highlighted, from a source's details file
         link: 'unchecked',   // one of the LINK_LABELS keys, from the status file
         snapshot: '',    // Wayback timestamp, 'none' when there is no copy, '' when not looked up
+        // The new catalogue, filled in by assignCatalogue:
+        topicKeys: [],   // every topic it carries, as "topic" and "topic/Subtopic"
+        home: [],        // its main topic only, in the same form
+        kind: '',        // what it is: one of the catalogue's kinds
+        labels: [],      // the catalogue flattened into plain tags
+        conflict: false, // true when its copies are filed under different topics
+        guessed: false,  // true when its topic was guessed from the title, not given by a rule
         year: imported || date.getFullYear() < 2018 ? IMPORTED : String(date.getFullYear()),
         folder: folder.id,
         text: (title + ' ' + url + ' ' + folder.path).toLowerCase()
@@ -427,10 +456,148 @@
     // One bookmark per address: the first copy stands for the rest.
     const uniqueItems = () => state.items.filter((item) => item.copies[0] === item);
 
+    // ---------- The new catalogue ----------
+    // catalog.json holds two short lists (kinds and topics) and the rules that lead to them.
+    // A folder rule names a folder by the last few names of its path: "libraries > javascript".
+
+    const ruleKey = (names) => names.map((name) => name.trim().toLowerCase()).join(' > ');
+
+    // The catalogue file is optional: without it the three new tabs are empty.
+    const loadCatalog = async () => {
+      try {
+        const response = await fetch(CATALOG_FILE);
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        state.catalog = { ...state.catalog, ...await response.json() };
+        const { kinds, topics, folderRules, tagRules } = state.catalog;
+        folderRules.forEach((rule) => state.folderRules.set(ruleKey(rule.folder.split(' > ')), rule));
+        tagRules.forEach((rule) => state.tagRules.set(rule.tag.toLowerCase(), rule));
+        [...kinds, ...topics].forEach((entry) => state.names.set(entry.id, entry.name));
+      } catch (error) {
+        state.missing.push('catalogue');
+      }
+      try {
+        const response = await fetch(GUESSES_FILE);
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        state.guesses = (await response.json()).addresses;
+      } catch (error) {
+        state.guesses = {};   // the viewer works without the guesses
+      }
+    };
+
+    // A title guess, written as a rule so that it can join a bookmark's other rules. It goes last:
+    // it only fills in what the folder, tag and site rules left empty.
+    const guessRule = (item) => {
+      const found = item.copies.map((copy) => state.guesses[copy.url]).find(Boolean);
+      if (!found) return [];
+      const [topic, subtopic, kind] = found;
+      return [{ topic, subtopic, kind }];
+    };
+
+    // The rule for one folder, given the names of every folder down to it. The longest fitting rule wins.
+    const ruleFor = (names) => {
+      for (let skip = 0; skip < names.length; skip += 1) {
+        const rule = state.folderRules.get(ruleKey(names.slice(skip)));
+        if (rule) return rule;
+      }
+      return null;
+    };
+
+    // Every rule that applies to a folder: its own first, then each folder above it.
+    // The source's own top folder ("Edge favorites") is not part of the path.
+    const rulesByFolder = new Map();
+    const rulesForFolder = (folderId) => {
+      if (rulesByFolder.has(folderId)) return rulesByFolder.get(folderId);
+      const names = [];
+      for (let folder = state.folders[folderId]; folder && folder.parent > 0; folder = state.folders[folder.parent]) {
+        names.unshift(folder.name);
+      }
+      const rules = [];
+      for (let length = names.length; length > 0; length -= 1) {
+        const rule = ruleFor(names.slice(0, length));
+        if (rule) rules.push(rule);
+      }
+      rulesByFolder.set(folderId, rules);
+      return rules;
+    };
+
+    // Some sites say what kind of thing a bookmark is: github.com is code.
+    const siteKind = (site) => {
+      const rule = state.catalog.siteRules.find((entry) => site === entry.site || site.endsWith('.' + entry.site));
+      return rule ? rule.kind : '';
+    };
+
+    // Works out a bookmark's place in the catalogue from its rules, nearest and most trusted first.
+    // A "fallback" rule sits on a catch-all folder: its topic counts only when there is nothing better.
+    const catalogueOf = (rules, site) => {
+      const topical = rules.filter((rule) => rule.topic);
+      const specific = topical.filter((rule) => !rule.fallback);
+      const used = specific.length ? specific : topical.slice(0, 1);
+      const topics = [];
+      const topicKeys = new Set();
+      used.forEach((rule) => {
+        if (!topics.includes(rule.topic)) {
+          if (topics.length === MAX_TOPICS) return;
+          topics.push(rule.topic);
+        }
+        topicKeys.add(rule.topic);
+        if (rule.subtopic) topicKeys.add(rule.topic + '/' + rule.subtopic);
+      });
+      // The main topic is the first one; its subtopic comes from the first rule that names one.
+      const main = topics[0] || '';
+      const withSubtopic = used.find((rule) => rule.topic === main && rule.subtopic);
+      const home = !main ? [] : withSubtopic ? [main, main + '/' + withSubtopic.subtopic] : [main];
+      const kind = siteKind(site) || (rules.find((rule) => rule.kind) || {}).kind || '';
+      // Flattened into plain tags: the kind, each topic and subtopic by name, and any project tags.
+      const labels = [
+        state.names.get(kind) || '',
+        ...[...topicKeys].map((key) => (key.includes('/') ? key.split('/')[1] : state.names.get(key))),
+        ...rules.flatMap((rule) => rule.tags || [])
+      ].filter(Boolean);
+      return { topicKeys: [...topicKeys], home, kind, labels: [...new Set(labels)] };
+    };
+
+    // Gives every bookmark its place in the catalogue. Copies of one bookmark share the result.
+    const assignCatalogue = () => {
+      uniqueItems().forEach((item) => {
+        const byFolder = item.copies.map((copy) => rulesForFolder(copy.folder));
+        // Tags run from general to specific, so the last tag with a rule comes first.
+        const byTag = item.tags.map((tag) => state.tagRules.get(tag.toLowerCase())).filter(Boolean).reverse();
+        const byRule = [...byFolder.flat(), ...byTag];
+        const result = catalogueOf([...byRule, ...guessRule(item)], item.site);
+        result.guessed = result.topicKeys.length > 0 && !byRule.some((rule) => rule.topic);
+        // Copies filed under different topics are worth a second look: one of them may be misfiled.
+        const homes = byFolder.map((rules) => (rules.find((rule) => rule.topic && !rule.fallback) || {}).topic);
+        result.conflict = new Set(homes.filter(Boolean)).size > 1;
+        const text = ' ' + result.labels.join(' ').toLowerCase();
+        item.copies.forEach((copy) => { Object.assign(copy, result); copy.text += text; });
+      });
+    };
+
+    // "3d-graphics/three.js" becomes "3D graphics › three.js".
+    const topicLabel = (key) => {
+      const [topic, subtopic] = key.split('/');
+      const name = state.names.get(topic) || topic;
+      return subtopic ? name + ' › ' + subtopic : name;
+    };
+
     // ---------- Filtering ----------
 
-    const findMatches = () => {
-      const { q, folder, tags, year, site, link } = state.filter;
+    // "none" finds bookmarks with no topic or kind yet; the topic "conflict" finds copies filed under different topics.
+    const hasTopic = (item, topic) => {
+      if (topic === 'none') return !item.topicKeys.length;
+      if (topic === 'conflict') return item.conflict;
+      if (topic === 'guessed') return item.guessed;
+      return item.topicKeys.includes(topic);
+    };
+
+    const inCatalogue = (item, { topic, home, kind, labels }) =>
+      (!topic || hasTopic(item, topic)) &&
+      (!home || (home === 'none' ? !item.home.length : item.home.includes(home))) &&
+      (!kind || (kind === 'none' ? !item.kind : item.kind === kind)) &&
+      labels.every((label) => item.labels.includes(label));
+
+    const findMatches = (filter = state.filter) => {
+      const { q, folder, tags, year, site, link } = filter;
       const words = q.toLowerCase().split(/\s+/).filter(Boolean);
       const range = state.folders[folder] || state.folders[0];
 
@@ -440,6 +607,7 @@
         (!year || item.year === year) &&
         (!site || item.site === site) &&
         (!link || item.link === link) &&
+        inCatalogue(item, filter) &&
         words.every((word) => item.text.includes(word)));
 
       if (state.sort === 'newest') matches.sort((a, b) => b.seconds - a.seconds);
@@ -449,7 +617,7 @@
       // Duplicates are shown once: the first match stands for its copies.
       const seen = new Set();
       const merged = matches.filter((item) => !seen.has(item.key) && seen.add(item.key));
-      state.duplicates = matches.length - merged.length;
+      if (filter === state.filter) state.duplicates = matches.length - merged.length;
       return merged;
     };
 
@@ -464,7 +632,7 @@
     // ---------- The address bar remembers the view ----------
 
     const writeHash = () => {
-      const { q, folder, tags, year, site, link } = state.filter;
+      const { q, folder, tags, year, site, link, topic, home, kind, labels } = state.filter;
       const params = new URLSearchParams();
       if (q) params.set('q', q);
       if (folder) params.set('folder', folder);
@@ -472,6 +640,10 @@
       if (year) params.set('year', year);
       if (site) params.set('site', site);
       if (link) params.set('link', link);
+      if (topic) params.set('topic', topic);
+      if (home) params.set('home', home);
+      if (kind) params.set('kind', kind);
+      labels.forEach((label) => params.append('label', label));
       const hash = params.toString();
       history.replaceState(null, '', hash ? '#' + hash : location.pathname + location.search);
     };
@@ -484,6 +656,10 @@
       state.filter.year = params.get('year') || '';
       state.filter.site = params.get('site') || '';
       state.filter.link = LINK_LABELS[params.get('link')] ? params.get('link') : '';
+      state.filter.topic = params.get('topic') || '';
+      state.filter.home = params.get('home') || '';
+      state.filter.kind = params.get('kind') || '';
+      state.filter.labels = [...new Set(params.getAll('label').filter(Boolean))];
       state.sample = null;
       state.shown = PAGE_SIZE;
       $('search').value = state.filter.q;
@@ -515,6 +691,17 @@
       return `<button data-link="${item.link}" title="${escapeHtml(LINK_LABELS[item.link])}">${label}</button> · `;
     };
 
+    // The new catalogue's line on a row: its kind, then each topic it carries, most specific form only.
+    const catalogueHtml = (item) => {
+      const kind = item.kind ? `<button data-kind="${item.kind}">${escapeHtml(state.names.get(item.kind))}</button>` : '';
+      const topics = item.topicKeys
+        .filter((key) => key.includes('/') || !item.topicKeys.some((other) => other.startsWith(key + '/')))
+        .map((key) => `<button data-topic="${escapeHtml(key)}">${escapeHtml(topicLabel(key))}</button>`);
+      const parts = [kind, ...topics].filter(Boolean);
+      const guessed = item.guessed ? ' · <button data-topic="guessed">topic guessed from the title</button>' : '';
+      return parts.length ? `<div class="meta">🧭 ${parts.join(' · ')}${guessed}</div>` : '';
+    };
+
     const rowHtml = (item) => {
       const when = item.imported ? 'saved before 2018' : item.day;
       const tags = item.tags.map((tag) => `<button data-tag="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`).join(' ');
@@ -536,6 +723,7 @@
         </div>
         ${trails.map((trail) => `<div class="meta">📁 ${trail}</div>`).join('')}
         ${tags ? `<div class="meta">🏷️ ${tags}</div>` : ''}
+        ${catalogueHtml(item)}
       </div>${cover}</li>`;
     };
 
@@ -544,8 +732,13 @@
       `<button class="chip" data-clear="${key}" data-value="${escapeHtml(value)}" title="Remove this filter">${escapeHtml(label)} ✕</button>`;
 
     const renderStatus = (total) => {
-      const { q, folder, tags, year, site, link } = state.filter;
+      const { q, folder, tags, year, site, link, topic, home, kind, labels } = state.filter;
+      const special = { none: 'no topic yet', conflict: 'filed under different topics', guessed: 'topic guessed from the title' };
       const chips = [
+        topic ? chipHtml('topic', '🧭 ' + (special[topic] || topicLabel(topic))) : '',
+        home ? chipHtml('home', '🌳 ' + (special[home] || topicLabel(home))) : '',
+        kind ? chipHtml('kind', '🧭 ' + (kind === 'none' ? 'no kind yet' : state.names.get(kind) || kind)) : '',
+        ...labels.map((label) => chipHtml('label', '🔖 ' + label, label)),
         q ? chipHtml('q', '“' + q + '”') : '',
         folder ? chipHtml('folder', '📁 ' + state.folders[folder].path) : '',
         ...tags.map((tag) => chipHtml('tag', '🏷️ ' + tag, tag)),
@@ -574,7 +767,8 @@
       $('results').innerHTML = list.slice(0, state.shown).map(rowHtml).join('');
       $('more').hidden = list.length <= state.shown;
       $('more').textContent = `Show more (${(list.length - state.shown).toLocaleString()} left)`;
-      if (state.tab === 'tags') renderSide();   // the Tags tab lists the tags of the current results
+      // These tabs count the current results, so they are redrawn with them.
+      if (['tags', 'facets', 'tree', 'labels'].includes(state.tab)) renderSide();
     };
 
     // ---------- Drawing the side panel ----------
@@ -604,11 +798,77 @@
     const facetHtml = (key, [value, count], label = value) =>
       `<div class="facet" data-${key}="${escapeHtml(value)}"><span>${escapeHtml(label)}</span><span class="count">${count.toLocaleString()}</span></div>`;
 
+    // Counts how many of the given bookmarks carry each value of a list: topicKeys, home or labels.
+    const countList = (items, field) => {
+      const counts = new Map();
+      items.forEach((item) => item[field].forEach((value) => counts.set(value, (counts.get(value) || 0) + 1)));
+      return counts;
+    };
+
+    // The topics as a two-level list. "key" is the filter a click sets: topic (any) or home (main only).
+    const topicsHtml = (key, counts, selected) => state.catalog.topics.map((topic) => {
+      const count = counts.get(topic.id) || 0;
+      if (!count) return '';
+      const label = `${escapeHtml(topic.name)} <span class="count">${count.toLocaleString()}</span>`;
+      const subtopics = topic.subtopics
+        .map((name) => [topic.id + '/' + name, counts.get(topic.id + '/' + name) || 0])
+        .filter((entry) => entry[1]);
+      if (!subtopics.length) return `<div class="leaf" data-${key}="${topic.id}">${label}</div>`;
+      const open = selected.split('/')[0] === topic.id ? ' open' : '';
+      return `<details${open}><summary data-${key}="${topic.id}">${label}</summary>
+        <div>${subtopics.map((entry) => facetHtml(key, entry, entry[0].split('/')[1])).join('')}</div></details>`;
+    }).join('');
+
+    // Shape 1, facets: two short lists that stack with each other and with every other filter.
+    const facetsHtml = () => {
+      const items = state.matches;
+      const kinds = new Map();
+      items.forEach((item) => kinds.set(item.kind, (kinds.get(item.kind) || 0) + 1));
+      const review = [
+        ['topic', 'none', 'No topic yet', items.filter((item) => !item.topicKeys.length).length],
+        ['kind', 'none', 'No kind yet', kinds.get('') || 0],
+        ['topic', 'conflict', 'Filed under different topics', items.filter((item) => item.conflict).length],
+        ['topic', 'guessed', 'Topic guessed from the title', items.filter((item) => item.guessed).length]
+      ];
+      return `<p>Each bookmark has one kind and up to ${MAX_TOPICS} topics. Pick from both lists: they stack.</p>
+        <h3>What it is about</h3>${topicsHtml('topic', countList(items, 'topicKeys'), state.filter.topic)}
+        <h3>What it is</h3>${state.catalog.kinds.filter((kind) => kinds.get(kind.id))
+          .map((kind) => facetHtml('kind', [kind.id, kinds.get(kind.id)], kind.name)).join('')}
+        <h3>To review</h3>${review.filter((entry) => entry[3])
+          .map(([key, value, label, count]) => facetHtml(key, [value, count], label)).join('')}`;
+    };
+
+    // Shape 2, one tree: every bookmark has a single home, its main topic.
+    // The counts leave out the tree's own filter, so the whole tree stays in view.
+    const treeHtml = () => {
+      const items = findMatches({ ...state.filter, home: '' });
+      const homeless = items.filter((item) => !item.home.length).length;
+      return `<p>Each bookmark has one home: its main topic.</p>
+        ${topicsHtml('home', countList(items, 'home'), state.filter.home)}
+        ${homeless ? facetHtml('home', ['none', homeless], '(no topic yet)') : ''}`;
+    };
+
+    // Shape 3, tags only: the same catalogue flattened into one list of plain tags.
+    const labelsHtml = () => {
+      const labels = [...countList(state.matches, 'labels').entries()]
+        .filter(([label]) => !state.filter.labels.includes(label))
+        .sort((a, b) => b[1] - a[1]);
+      return `<p>Kinds, topics and projects as one flat list. Pick several: a bookmark must carry them all.</p>
+        ${labels.length ? '' : '<p>No more tags in these results.</p>'}
+        ${labels.map((entry) => facetHtml('label', entry)).join('')}`;
+    };
+
     const renderSide = () => {
-      document.querySelectorAll('#tabs button').forEach((button) =>
+      document.querySelectorAll('aside [data-tab]').forEach((button) =>
         button.classList.toggle('active', button.dataset.tab === state.tab));
 
-      if (state.tab === 'folders') {
+      if (state.tab === 'facets') {
+        $('side-list').innerHTML = facetsHtml();
+      } else if (state.tab === 'tree') {
+        $('side-list').innerHTML = treeHtml();
+      } else if (state.tab === 'labels') {
+        $('side-list').innerHTML = labelsHtml();
+      } else if (state.tab === 'folders') {
         $('side-list').innerHTML = state.folders[0].children.map(folderHtml).join('');
       } else if (state.tab === 'tags') {
         const tags = countTags().sort((a, b) => b[1] - a[1]);
@@ -654,11 +914,16 @@
 
     // One click handler for every folder, tag, year, site, link state and filter chip on the page.
     const onFilterClick = (event) => {
-      const target = event.target.closest('[data-folder], [data-tag], [data-year], [data-site], [data-link], [data-clear]');
+      const target = event.target.closest('[data-folder], [data-tag], [data-year], [data-site], [data-link], [data-topic], [data-home], [data-kind], [data-label], [data-clear]');
       if (!target) return;
       const data = target.dataset;
-      const { tags } = state.filter;
+      const { tags, labels } = state.filter;
       if (data.clear === 'tag') setFilter({ tags: tags.filter((tag) => tag !== data.value) });
+      else if (data.clear === 'label') setFilter({ labels: labels.filter((label) => label !== data.value) });
+      else if (data.topic) setFilter({ topic: data.topic });
+      else if (data.home) setFilter({ home: data.home });
+      else if (data.kind) setFilter({ kind: data.kind });
+      else if (data.label) setFilter({ labels: [...new Set([...labels, data.label])] });
       else if (data.clear) setFilter({ [data.clear]: data.clear === 'folder' ? 0 : '' });
       else if (data.folder) setFilter({ folder: Number(data.folder) });
       else if (data.tag) setFilter({ tags: [...new Set([...tags, data.tag])] });   // a clicked tag is added to the others
@@ -709,7 +974,9 @@
       }
       await loadTags();
       await loadStatus();
+      await loadCatalog();
       mergeCopies();
+      assignCatalogue();
       const unique = uniqueItems();
       const tagged = unique.filter((item) => item.tags.length).length;
       const sourceLinks = SOURCES.map((source) => `<a href="${source.file}">${source.name}</a>`).join(', ');
@@ -730,6 +997,7 @@
     $('search').addEventListener('input', onSearch);
     $('random').addEventListener('click', onRandom);
     $('tabs').addEventListener('click', onTabClick);
+    $('shapes').addEventListener('click', onTabClick);
     $('more').addEventListener('click', onMore);
     $('side-list').addEventListener('click', onFilterClick);
     $('side-list').addEventListener('toggle', onFolderToggle, true);   // toggle does not bubble
