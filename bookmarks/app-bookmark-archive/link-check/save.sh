@@ -18,6 +18,6 @@ awk -F'\t' 'NF == 3 && $1 == "none" { print $3 }' recent.tsv > unsaved.txt
 awk -F'\t' 'FILENAME == "saved.tsv" { if (NF == 3) done[$3] = 1; next } !($1 in done)' saved.tsv unsaved.txt |
   head -n "${1:-1000000}" > todo-save.txt
 log "save: $(wc -l < unsaved.txt) live addresses without a snapshot, saving $(wc -l < todo-save.txt)"
-xargs -r -d '\n' -n 1 -P 1 ./save-one.sh < todo-save.txt >> saved.tsv 2>/dev/null
+xargs -r -d '\n' -n 1 -P 1 ./save-one.sh < todo-save.txt >> saved.tsv 2>> run.log
 log "save done: $(wc -l < saved.tsv) handled so far"
 summary
